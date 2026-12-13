@@ -23,6 +23,7 @@
 <link rel="manifest" href="manifest.webmanifest" />
 <meta name="theme-color" content="#0E4D33" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="Boiler Dynasty" />
 <style>
@@ -216,7 +217,7 @@ textarea:hover, textarea:focus { border-color: #0E4D33; outline: none; }
 @media (max-width: 640px) {
   .mobile-only { display: block !important; }
   .desktop-only { display: none !important; }
-  .site-header { padding: 12px 14px 0 !important; }
+  .site-header { padding: calc(12px + env(safe-area-inset-top)) 14px 0 !important; }
   .site-title { font-size: 22px !important; }
   .site-nav { flex-wrap: nowrap !important; overflow-x: auto; margin-left: -14px; margin-right: -14px; padding: 0 14px; }
   .site-nav button { flex-shrink: 0; padding: 9px 12px !important; }
@@ -1587,7 +1588,7 @@ function App() {
           backgroundColor: COLORS.bg2,
           backgroundImage:
             "repeating-linear-gradient(90deg, rgba(255,255,255,0.05) 0 2px, transparent 2px 90px), repeating-linear-gradient(90deg, rgba(0,0,0,0.07) 0 180px, transparent 180px 360px)",
-          padding: "16px 28px 0",
+          padding: "calc(16px + env(safe-area-inset-top)) 28px 0",
         }}
       >
         <div className="page-wrap">
