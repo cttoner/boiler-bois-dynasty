@@ -3341,6 +3341,21 @@ function ThisWeek({ data, standings, usersById }) {
 // bump `version` and the Home "what's new" banner shows again for everyone.
 const PATCH_NOTES = [
   {
+    version: "2.6",
+    date: "2026-12-15",
+    title: "Draft Order on Home",
+    blurb: "The 2027 rookie draft order now lives on Home during the playoffs, and Home is shorter.",
+    sections: [
+      { heading: "Rookie draft", items: [
+        "Picks 1-6 are locked for the non-playoff teams, and the rest fill in as teams get knocked out",
+        "Draft capital shows every team's 2027 picks, with traded picks outlined in gold",
+      ] },
+      { heading: "Home", items: [
+        "League info, titles, wall of shame, podiums and all-time superlatives fold under one League history button",
+      ] },
+    ],
+  },
+  {
     version: "2.5",
     date: "2026-12-15",
     title: "Playoff Mode",
@@ -3714,16 +3729,17 @@ function projectRookieOrder({ standings, rosters, bracket, divisions, playoffTea
   const main = (bracket || []).filter((m) => !m.p || m.p === 1);
   const finalM = main.find((m) => m.p === 1);
   const done = !!finalM?.w;
-  let playoffOrder = null;
-  if (done) {
-    const exitRound = {};
-    playoffIds.forEach((id) => {
-      const lost = main.filter((m) => m.l === id).map((m) => m.r);
-      exitRound[id] = lost.length ? Math.min(...lost) : Infinity;
-    });
-    playoffOrder = [...playoffIds].sort((a, b) => exitRound[a] - exitRound[b] || seedOf[a] - seedOf[b]);
-  }
-  return { nonPlayoff, playoffIds: [...playoffIds].sort((a, b) => seedOf[b] - seedOf[a]), playoffOrder, seedOf, complete: done };
+  // Picks fill in as teams are knocked out: earlier exits pick earlier.
+  const exitRound = {};
+  playoffIds.forEach((id) => {
+    const lost = main.filter((m) => m.l === id).map((m) => m.r);
+    exitRound[id] = lost.length ? Math.min(...lost) : Infinity;
+  });
+  const byExit = (a, b) => exitRound[a] - exitRound[b] || seedOf[a] - seedOf[b];
+  const playoffOut = playoffIds.filter((id) => exitRound[id] !== Infinity).sort(byExit);
+  const playoffAlive = playoffIds.filter((id) => exitRound[id] === Infinity).sort((a, b) => seedOf[b] - seedOf[a]);
+  const playoffOrder = done ? [...playoffIds].sort(byExit) : null;
+  return { nonPlayoff, playoffIds: [...playoffIds].sort((a, b) => seedOf[b] - seedOf[a]), playoffOut, playoffAlive, playoffOrder, seedOf, complete: done };
 }
 
 function useOffseasonForced() {
@@ -3732,7 +3748,7 @@ function useOffseasonForced() {
   }, []);
 }
 
-function OffseasonHub({ data, standings, usersById, superlatives }) {
+function OffseasonHub({ data, standings, usersById, superlatives, draftOnly }) {
   const { league, rosters, tradedPicks, seasonHistory, players } = data;
   const settings = league?.settings || {};
   const finishedCurrent = superlatives?.currentResult;
@@ -3792,6 +3808,7 @@ function OffseasonHub({ data, standings, usersById, superlatives }) {
   })();
   const status = official?.order ? "Official order" : proj.complete || !inSeason ? "Projected order" : "Projected · season in progress";
 
+  const known = [...proj.nonPlayoff, ...proj.playoffOut];
   const capital = (rosters || []).map((r) => {
     const picks = [];
     for (let rd = 1; rd <= rounds; rd++) {
@@ -3800,7 +3817,7 @@ function OffseasonHub({ data, standings, usersById, superlatives }) {
         // pick number when it's known: the full order, or (mid-season) the non-playoff slots
         const slot = order
           ? order.indexOf(orig.roster_id) + 1
-          : proj.nonPlayoff.includes(orig.roster_id) ? proj.nonPlayoff.indexOf(orig.roster_id) + 1 : null;
+          : known.includes(orig.roster_id) ? known.indexOf(orig.roster_id) + 1 : null;
         picks.push({ rd, slot, via: orig.roster_id !== r.roster_id ? orig.roster_id : null });
       });
     }
@@ -3829,7 +3846,7 @@ function OffseasonHub({ data, standings, usersById, superlatives }) {
 
   return (
     <div style={{ marginBottom: 22 }}>
-      <SectionLabel>Offseason · {upcomingSeason} rookie draft</SectionLabel>
+      <SectionLabel>{draftOnly ? `${upcomingSeason} rookie draft order` : `Offseason · ${upcomingSeason} rookie draft`}</SectionLabel>
       <div className="offseason-grid" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 12, alignItems: "start" }}>
         <Card style={{ padding: "6px 14px 10px", borderTop: `3px solid ${COLORS.pylon}` }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0" }}>
@@ -3848,11 +3865,11 @@ function OffseasonHub({ data, standings, usersById, superlatives }) {
             ? order.map((rid, i) => <Row key={rid} n={i + 1} rid={rid} />)
             : (
               <>
-                {proj.nonPlayoff.map((rid, i) => <Row key={rid} n={i + 1} rid={rid} />)}
+                {[...proj.nonPlayoff, ...proj.playoffOut].map((rid, i) => <Row key={rid} n={i + 1} rid={rid} />)}
                 <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: COLORS.muted, padding: "8px 0 2px", borderTop: `1px solid ${COLORS.hairline}` }}>
-                  PICKS {proj.nonPlayoff.length + 1}-{proj.nonPlayoff.length + proj.playoffIds.length} · SET BY PLAYOFF FINISH, CHAMPION PICKS LAST
+                  {proj.playoffOut.length ? "STILL ALIVE · " : ""}PICKS {proj.nonPlayoff.length + proj.playoffOut.length + 1}-{proj.nonPlayoff.length + proj.playoffIds.length} · SET BY PLAYOFF FINISH, CHAMPION PICKS LAST
                 </div>
-                {proj.playoffIds.map((rid) => <Row key={rid} n={0} rid={rid} muted />)}
+                {proj.playoffAlive.map((rid) => <Row key={rid} n={0} rid={rid} muted />)}
               </>
             )}
           <Blurb short={`Rounds 2-${rounds} follow the same order.`} style={{ fontSize: 11, color: COLORS.muted, marginTop: 8 }}>
@@ -3883,7 +3900,7 @@ function OffseasonHub({ data, standings, usersById, superlatives }) {
           </Blurb>
         </Card>
       </div>
-      {finished && <SeasonAwards season={finished} players={players} title={`${finished.season} season awards`} />}
+      {!draftOnly && finished && <SeasonAwards season={finished} players={players} title={`${finished.season} season awards`} />}
     </div>
   );
 }
@@ -8155,6 +8172,9 @@ function HomeTab({ data, standings, usersById, superlatives, rostersById }) {
   } = superlatives;
   const phone = useIsPhone();
   const [allSupers, setAllSupers] = useState(false);
+  // Home stays short: the history half folds away behind one button (remembered per browser)
+  const [showMore, setShowMore] = useState(() => { try { return localStorage.getItem("bbd_home_history") === "1"; } catch (e) { return false; } });
+  const toggleMore = () => setShowMore((v) => { try { localStorage.setItem("bbd_home_history", v ? "0" : "1"); } catch (e) {} return !v; });
   const ownerById = (id) => (id && (usersById[id] || ownerDirectory[id])) || null;
   // "2025 as Bijan al-Gaib" for a record set in a specific season
   const asOf = (ownerId, season) => {
@@ -8233,6 +8253,9 @@ function HomeTab({ data, standings, usersById, superlatives, rostersById }) {
       {offseasonMode
         ? <OffseasonHub data={data} standings={standings} usersById={usersById} superlatives={superlatives} />
         : <ThisWeek data={data} standings={standings} usersById={usersById} />}
+      {!offseasonMode && (seasonType === "regular" || seasonType === "post") && data.week >= (league?.settings?.playoff_week_start || 15) && (
+        <OffseasonHub data={data} standings={standings} usersById={usersById} superlatives={superlatives} draftOnly />
+      )}
 
       <RecordsBroken records={newRecords} season={league?.season} ownerById={ownerById} teamNameIn={teamNameIn} playerLabel={playerLabel} />
 
@@ -8328,6 +8351,14 @@ function HomeTab({ data, standings, usersById, superlatives, rostersById }) {
         </div>
       )}
 
+      <button onClick={toggleMore} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, background: COLORS.surface, border: `1px solid ${COLORS.hairline}`, borderRadius: 10, padding: "12px 14px", marginBottom: 14, cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>
+        <span>
+          <span style={{ display: "block", fontSize: 14, fontWeight: 700, color: COLORS.bone }}>League history</span>
+          <span style={{ display: "block", fontSize: 11.5, color: COLORS.muted, marginTop: 2 }}>League info, titles, wall of shame, podiums and all-time superlatives</span>
+        </span>
+        <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 11, fontWeight: 700, color: COLORS.turf, whiteSpace: "nowrap" }}>{showMore ? "HIDE ▲" : "SHOW ▼"}</span>
+      </button>
+      {showMore && (<>
       {/* Welcome / league intro */}
       <Card style={{ marginBottom: 14 }}>
         <div style={{ fontSize: 11, color: COLORS.turfLight, textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 4 }}>
@@ -8605,6 +8636,7 @@ function HomeTab({ data, standings, usersById, superlatives, rostersById }) {
           </div>
         </div>
       </div>
+      </>)}
     </div>
   );
 }
