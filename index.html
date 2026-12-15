@@ -2535,6 +2535,11 @@ function MatchupsTab({ matchups, rostersById, usersById, week, seasonType, liveU
             key: i,
             node: (
               <Card>
+                {a?.bracket && (
+                  <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", marginBottom: 6, color: a.bracket === "winners" ? (a.bracketPlace > 1 ? COLORS.gold : COLORS.pylon) : COLORS.muted }}>
+                    {a.bracket === "winners" ? (a.bracketPlace > 1 ? `${a.bracketPlace}${a.bracketPlace === 3 ? "RD" : "TH"} PLACE GAME` : "🏆 CHAMPIONSHIP BRACKET") : "CONSOLATION"}
+                  </div>
+                )}
                 <MatchupRow name={nameA} label={labelA} logo={avatarUrl(teamA)} score={scoreA} leading={!notStarted && aLeads && !!b} record={notStarted ? recordFor(a?.roster_id) : null} />
                 <div style={{ height: 1, background: COLORS.hairline, margin: "10px 0" }} />
                 <MatchupRow name={nameB} label={labelB} logo={b ? avatarUrl(teamB) : null} score={scoreB} leading={!notStarted && !aLeads && !!b} record={notStarted && b ? recordFor(b?.roster_id) : null} />
@@ -3170,17 +3175,21 @@ function ThisWeek({ data, standings, usersById }) {
   const placeGames = games.filter((p) => p[0].bracket === "winners" && p[0].bracketPlace > 1);
   const consoGames = games.filter((p) => p[0].bracket === "losers");
   const playing = new Set(games.flat().map((m) => m.roster_id));
-  const aliveIds = new Set();
-  (data.currentBracket || []).forEach((m) => {
-    if (m.p != null && m.p !== 1) return; // only the title path counts for byes
-    [m.t1, m.t2].forEach((t) => t != null && aliveIds.add(t));
-  });
-  const byeTeams = bracketed
-    ? [...aliveIds].filter((rid) => !playing.has(rid) && !(data.currentBracket || []).some((m) => m.l === rid))
-    : [];
-  const placeLabel = (p) => (p === 1 ? "Final" : p ? `${p}${p === 3 ? "rd" : "th"} place` : null);
-  const SubLabel = ({ children }) => (
-    <div style={{ gridColumn: "1 / -1", fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, letterSpacing: "0.08em", color: COLORS.turf, padding: "8px 0 2px" }}>{children}</div>
+  // Which playoff round this week is, and who is sitting out on a bye: a team that already has a spot in a
+  // later round of a bracket but no game this week (e.g. the top 2 seeds in round 1).
+  const winnersB = data.currentBracket || [], losersB = data.currentLosersBracket || [];
+  const maxRound = Math.max(1, ...winnersB.map((m) => m.r || 0));
+  const rt = settings.playoff_round_type || 0;
+  const round = rt === 2 ? Math.floor((week - pws) / 2) + 1 : Math.min(week - pws + 1, maxRound);
+  const roundName = round >= maxRound ? "Championship" : round === maxRound - 1 ? "Semifinals" : round === maxRound - 2 ? "Quarterfinals" : `Round ${round}`;
+  const byesIn = (br) => [...new Set(br.filter((m) => m.r > round).flatMap((m) => [m.t1, m.t2]).filter((t) => typeof t === "number" && !playing.has(t)))];
+  const byeTeams = bracketed ? byesIn(winnersB) : [];
+  const consoByes = bracketed ? byesIn(losersB) : [];
+  const placeLabel = (p) => (p === 1 ? "Championship" : p ? `${p}${p === 3 ? "rd" : "th"} place game` : null);
+  const SubLabel = ({ children, color }) => (
+    <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 8, fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, fontWeight: 700, letterSpacing: "0.08em", color: color || COLORS.turf, padding: "12px 0 6px" }}>
+      <span>{children}</span><span style={{ flex: 1, height: 1, background: COLORS.hairline }} />
+    </div>
   );
 
   const seedOf = computeSeeds(standings || [], rosters, divisionCount);
@@ -3212,14 +3221,62 @@ function ThisWeek({ data, standings, usersById }) {
     );
   };
 
+  // Playoff game tile: seeds, crests, "vs" between, record before kickoff and score after
+  const SeedTag = ({ rid }) => (
+    <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, fontWeight: 700, color: COLORS.muted, width: 22, flexShrink: 0 }}>{seedOf[rid] ? `#${seedOf[rid]}` : ""}</span>
+  );
+  const PlayoffGame = ({ pair, accent, title }) => {
+    const [a, b] = [...pair].sort((x, y) => (seedOf[x.roster_id] || 99) - (seedOf[y.roster_id] || 99));
+    const pa = a.points ?? 0, pb = b.points ?? 0;
+    const row = (m, pts, other) => {
+      const u = ownerOf(m.roster_id);
+      const leading = started && pts > other;
+      return (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, padding: "4px 0" }}>
+          <SeedTag rid={m.roster_id} />
+          <Crest name={teamName(u)} logo={avatarUrl(u)} size={24} />
+          <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: leading ? 800 : 600, color: COLORS.bone, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{teamName(u)}</span>
+          <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, fontWeight: leading ? 700 : 400, color: leading ? COLORS.gold : COLORS.muted }}>{started ? fmt(pts) : recordOf(m.roster_id)}</span>
+        </div>
+      );
+    };
+    return (
+      <div style={{ border: `1px solid ${COLORS.hairline}`, borderLeft: `3px solid ${accent}`, borderRadius: 10, padding: "8px 12px", background: COLORS.surface, marginBottom: 10 }}>
+        {title && <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, letterSpacing: "0.08em", color: accent, fontWeight: 700, marginBottom: 2 }}>{title}</div>}
+        {row(a, pa, pb)}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "1px 0" }}>
+          <span style={{ flex: 1, height: 1, background: COLORS.hairline }} />
+          <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 9.5, fontWeight: 700, color: COLORS.muted, letterSpacing: "0.1em" }}>VS</span>
+          <span style={{ flex: 1, height: 1, background: COLORS.hairline }} />
+        </div>
+        {row(b, pb, pa)}
+      </div>
+    );
+  };
+  const ByeChips = ({ ids, note, accent }) => (
+    <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 10 }}>
+      {[...ids].sort((x, y) => (seedOf[x] || 99) - (seedOf[y] || 99)).map((rid) => {
+        const u = ownerOf(rid);
+        return (
+          <span key={rid} style={{ display: "inline-flex", alignItems: "center", gap: 7, border: `1px dashed ${accent}`, borderRadius: 999, padding: "4px 12px 4px 5px", background: COLORS.surfaceLight }}>
+            <Crest name={teamName(u)} logo={avatarUrl(u)} size={22} />
+            <span style={{ fontSize: 13, fontWeight: 700, color: COLORS.bone }}>{teamName(u)}</span>
+            <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: COLORS.muted }}>#{seedOf[rid]} · {recordOf(rid)}</span>
+            <span style={{ fontSize: 9.5, fontWeight: 700, color: "#FFFFFF", background: accent, borderRadius: 999, padding: "1px 7px" }}>BYE</span>
+          </span>);
+      })}
+      {note && <span style={{ fontSize: 11.5, color: COLORS.muted }}>{note}</span>}
+    </div>
+  );
+
   return (
     <div style={{ marginBottom: 20 }}>
-      <SectionLabel>{inPlayoffs ? `Week ${week} · Playoffs` : `This week · Week ${week}`}</SectionLabel>
+      <SectionLabel>{inPlayoffs ? `Week ${week} · Playoffs${bracketed ? ` · ${roundName}` : ""}` : `This week · Week ${week}`}</SectionLabel>
       <div className="this-week" style={{ display: "grid", gridTemplateColumns: inPlayoffs ? "minmax(0, 1fr)" : "minmax(0, 1.4fr) minmax(0, 1fr)", gap: 12 }}>
         <Card style={{ padding: "4px 14px 6px", borderTop: `3px solid ${COLORS.pylon}` }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "6px 0" }}>
             <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, letterSpacing: "0.08em", color: COLORS.muted }}>
-              {started ? "SCORES" : "GAMES · RECORDS SHOWN UNTIL KICKOFF"}
+              {started ? "SCORES" : bracketed ? "SEEDS AND RECORDS UNTIL KICKOFF" : "GAMES · RECORDS SHOWN UNTIL KICKOFF"}
             </span>
             {data.liveUpdatedAt && started && (
               <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: COLORS.turf }}>
@@ -3230,22 +3287,13 @@ function ThisWeek({ data, standings, usersById }) {
           <div className="this-week-games" style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", columnGap: 18 }}>
             {bracketed ? (
               <>
-                {champGames.length > 0 && <SubLabel>CHAMPIONSHIP BRACKET{champGames.length === 1 && placeLabel(champGames[0][0].bracketPlace) ? ` · ${placeLabel(champGames[0][0].bracketPlace).toUpperCase()}` : ""}</SubLabel>}
-                {champGames.map((p, i) => <GameRow key={`w${i}`} pair={p} />)}
-                {byeTeams.length > 0 && (
-                  <div style={{ gridColumn: "1 / -1", fontSize: 12.5, color: COLORS.muted, padding: "6px 0", borderTop: `1px solid ${COLORS.hairline}` }}>
-                    <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, letterSpacing: "0.08em", color: COLORS.turf, marginRight: 8 }}>BYE</span>
-                    {byeTeams.map((rid) => teamName(ownerOf(rid))).join(" · ")}
-                  </div>
-                )}
-                {placeGames.map((p, i) => (
-                  <React.Fragment key={`p${i}`}>
-                    <SubLabel>{placeLabel(p[0].bracketPlace).toUpperCase()} GAME</SubLabel>
-                    <GameRow pair={p} />
-                  </React.Fragment>
-                ))}
-                {consoGames.length > 0 && <SubLabel>CONSOLATION</SubLabel>}
-                {consoGames.map((p, i) => <GameRow key={`l${i}`} pair={p} />)}
+                {(champGames.length > 0 || byeTeams.length > 0) && <SubLabel>🏆 CHAMPIONSHIP BRACKET</SubLabel>}
+                {champGames.map((p, i) => <PlayoffGame key={`w${i}`} pair={p} accent={COLORS.pylon} title={champGames.length === 1 && round >= maxRound ? "THE CHAMPIONSHIP" : null} />)}
+                {byeTeams.length > 0 && <ByeChips ids={byeTeams} accent={COLORS.pylon} note={`Waiting in the ${round + 1 >= maxRound ? "championship" : "semifinals"}`} />}
+                {placeGames.map((p, i) => <PlayoffGame key={`p${i}`} pair={p} accent={COLORS.yellow} title={placeLabel(p[0].bracketPlace).toUpperCase()} />)}
+                {(consoGames.length > 0 || consoByes.length > 0) && <SubLabel color={COLORS.muted}>CONSOLATION</SubLabel>}
+                {consoGames.map((p, i) => <PlayoffGame key={`l${i}`} pair={p} accent={COLORS.turfLight} />)}
+                {consoByes.length > 0 && <ByeChips ids={consoByes} accent={COLORS.turfLight} />}
               </>
             ) : (
               games.map((p, i) => <GameRow key={i} pair={p} />)
@@ -3292,6 +3340,20 @@ function ThisWeek({ data, standings, usersById }) {
 // Newest first. Add a new entry at the top whenever the site changes;
 // bump `version` and the Home "what's new" banner shows again for everyone.
 const PATCH_NOTES = [
+  {
+    version: "2.5",
+    date: "2026-12-15",
+    title: "Playoff Mode",
+    blurb: "This week's games now follow the real Sleeper playoff bracket.",
+    sections: [
+      { heading: "Playoffs", items: [
+        "Home's playoff card pairs games straight from Sleeper's bracket, so byes and eliminated teams no longer get made-up games",
+        "Seeds on every team, each game in its own tile, and the round name up top (Quarterfinals, Semifinals, Championship)",
+        "Byes show for both brackets, including the consolation byes",
+        "Matchups cards are tagged Championship bracket, Consolation, or 3rd and 5th place game",
+      ] },
+    ],
+  },
   {
     version: "2.4",
     date: "2026-11-18",
