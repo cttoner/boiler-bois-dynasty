@@ -23,6 +23,7 @@
 <link rel="manifest" href="manifest.webmanifest" />
 <meta name="theme-color" content="#0E4D33" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="Boiler Dynasty" />
 <style>
@@ -216,7 +217,7 @@ textarea:hover, textarea:focus { border-color: #0E4D33; outline: none; }
 @media (max-width: 640px) {
   .mobile-only { display: block !important; }
   .desktop-only { display: none !important; }
-  .site-header { padding: 12px 14px 0 !important; }
+  .site-header { padding: calc(12px + env(safe-area-inset-top)) 14px 0 !important; }
   .site-title { font-size: 22px !important; }
   .site-nav { flex-wrap: nowrap !important; overflow-x: auto; margin-left: -14px; margin-right: -14px; padding: 0 14px; }
   .site-nav button { flex-shrink: 0; padding: 9px 12px !important; }
@@ -798,7 +799,13 @@ function useLeagueData(baseLeagueId) {
         }
 
         const seasonHistory = await walkHistory(league);
-        const currentBracket = await j(`${API}/league/${leagueId}/winners_bracket`).catch(() => []);
+        const [currentBracket, currentLosersBracket] = await Promise.all([
+          j(`${API}/league/${leagueId}/winners_bracket`).catch(() => []),
+          j(`${API}/league/${leagueId}/losers_bracket`).catch(() => []),
+        ]);
+        const alignWeek = (ms, w) => alignPlayoffMatchups(ms, w, league.settings, currentBracket, currentLosersBracket);
+        matchups = alignWeek(matchups, week);
+        Object.keys(weekMatchups).forEach((w) => (weekMatchups[w] = alignWeek(weekMatchups[w], Number(w))));
 
         // Draft pick ownership: Sleeper only returns picks that have been
         // traded away from their original owner; anything not in this list
@@ -866,6 +873,7 @@ function useLeagueData(baseLeagueId) {
             prevWinnerRosterId,
             seasonHistory,
             currentBracket: Array.isArray(currentBracket) ? currentBracket : [],
+            currentLosersBracket: Array.isArray(currentLosersBracket) ? currentLosersBracket : [],
             weekMatchups,
             tradedPicks,
             draftRounds,
@@ -904,7 +912,11 @@ function useLeagueData(baseLeagueId) {
         if (!res.ok) return;
         const fresh = await res.json();
         if (!stopped && Array.isArray(fresh)) {
-          setState((prev) => ({ ...prev, matchups: fresh, liveUpdatedAt: Date.now() }));
+          setState((prev) => ({
+            ...prev,
+            matchups: alignPlayoffMatchups(fresh, prev.week, prev.league?.settings, prev.currentBracket, prev.currentLosersBracket),
+            liveUpdatedAt: Date.now(),
+          }));
         }
       } catch (e) {}
     };
@@ -1587,7 +1599,7 @@ function App() {
           backgroundColor: COLORS.bg2,
           backgroundImage:
             "repeating-linear-gradient(90deg, rgba(255,255,255,0.05) 0 2px, transparent 2px 90px), repeating-linear-gradient(90deg, rgba(0,0,0,0.07) 0 180px, transparent 180px 360px)",
-          padding: "16px 28px 0",
+          padding: "calc(16px + env(safe-area-inset-top)) 28px 0",
         }}
       >
         <div className="page-wrap">
@@ -2523,6 +2535,11 @@ function MatchupsTab({ matchups, rostersById, usersById, week, seasonType, liveU
             key: i,
             node: (
               <Card>
+                {a?.bracket && (
+                  <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", marginBottom: 6, color: a.bracket === "winners" ? (a.bracketPlace > 1 ? COLORS.gold : COLORS.pylon) : COLORS.muted }}>
+                    {a.bracket === "winners" ? (a.bracketPlace > 1 ? `${a.bracketPlace}${a.bracketPlace === 3 ? "RD" : "TH"} PLACE GAME` : "🏆 CHAMPIONSHIP BRACKET") : "CONSOLATION"}
+                  </div>
+                )}
                 <MatchupRow name={nameA} label={labelA} logo={avatarUrl(teamA)} score={scoreA} leading={!notStarted && aLeads && !!b} record={notStarted ? recordFor(a?.roster_id) : null} />
                 <div style={{ height: 1, background: COLORS.hairline, margin: "10px 0" }} />
                 <MatchupRow name={nameB} label={labelB} logo={b ? avatarUrl(teamB) : null} score={scoreB} leading={!notStarted && !aLeads && !!b} record={notStarted && b ? recordFor(b?.roster_id) : null} />
@@ -3153,6 +3170,27 @@ function ThisWeek({ data, standings, usersById }) {
 
   const games = groupByMatchupId(matchups || []).filter((p) => p.length === 2);
   const started = (matchups || []).some((m) => (m.points ?? 0) > 0);
+  const bracketed = inPlayoffs && (matchups || []).some((m) => m.bracket);
+  const champGames = games.filter((p) => p[0].bracket === "winners" && (p[0].bracketPlace == null || p[0].bracketPlace === 1));
+  const placeGames = games.filter((p) => p[0].bracket === "winners" && p[0].bracketPlace > 1);
+  const consoGames = games.filter((p) => p[0].bracket === "losers");
+  const playing = new Set(games.flat().map((m) => m.roster_id));
+  // Which playoff round this week is, and who is sitting out on a bye: a team that already has a spot in a
+  // later round of a bracket but no game this week (e.g. the top 2 seeds in round 1).
+  const winnersB = data.currentBracket || [], losersB = data.currentLosersBracket || [];
+  const maxRound = Math.max(1, ...winnersB.map((m) => m.r || 0));
+  const rt = settings.playoff_round_type || 0;
+  const round = rt === 2 ? Math.floor((week - pws) / 2) + 1 : Math.min(week - pws + 1, maxRound);
+  const roundName = round >= maxRound ? "Championship" : round === maxRound - 1 ? "Semifinals" : round === maxRound - 2 ? "Quarterfinals" : `Round ${round}`;
+  const byesIn = (br) => [...new Set(br.filter((m) => m.r > round).flatMap((m) => [m.t1, m.t2]).filter((t) => typeof t === "number" && !playing.has(t)))];
+  const byeTeams = bracketed ? byesIn(winnersB) : [];
+  const consoByes = bracketed ? byesIn(losersB) : [];
+  const placeLabel = (p) => (p === 1 ? "Championship" : p ? `${p}${p === 3 ? "rd" : "th"} place game` : null);
+  const SubLabel = ({ children, color }) => (
+    <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 8, fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, fontWeight: 700, letterSpacing: "0.08em", color: color || COLORS.turf, padding: "12px 0 6px" }}>
+      <span>{children}</span><span style={{ flex: 1, height: 1, background: COLORS.hairline }} />
+    </div>
+  );
 
   const seedOf = computeSeeds(standings || [], rosters, divisionCount);
   const bySeed = (standings || []).map((s) => s.rosterId).sort((a, b) => seedOf[a] - seedOf[b]);
@@ -3183,14 +3221,62 @@ function ThisWeek({ data, standings, usersById }) {
     );
   };
 
+  // Playoff game tile: seeds, crests, "vs" between, record before kickoff and score after
+  const SeedTag = ({ rid }) => (
+    <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, fontWeight: 700, color: COLORS.muted, width: 22, flexShrink: 0 }}>{seedOf[rid] ? `#${seedOf[rid]}` : ""}</span>
+  );
+  const PlayoffGame = ({ pair, accent, title }) => {
+    const [a, b] = [...pair].sort((x, y) => (seedOf[x.roster_id] || 99) - (seedOf[y.roster_id] || 99));
+    const pa = a.points ?? 0, pb = b.points ?? 0;
+    const row = (m, pts, other) => {
+      const u = ownerOf(m.roster_id);
+      const leading = started && pts > other;
+      return (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, padding: "4px 0" }}>
+          <SeedTag rid={m.roster_id} />
+          <Crest name={teamName(u)} logo={avatarUrl(u)} size={24} />
+          <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: leading ? 800 : 600, color: COLORS.bone, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{teamName(u)}</span>
+          <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 13, fontWeight: leading ? 700 : 400, color: leading ? COLORS.gold : COLORS.muted }}>{started ? fmt(pts) : recordOf(m.roster_id)}</span>
+        </div>
+      );
+    };
+    return (
+      <div style={{ border: `1px solid ${COLORS.hairline}`, borderLeft: `3px solid ${accent}`, borderRadius: 10, padding: "8px 12px", background: COLORS.surface, marginBottom: 10 }}>
+        {title && <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, letterSpacing: "0.08em", color: accent, fontWeight: 700, marginBottom: 2 }}>{title}</div>}
+        {row(a, pa, pb)}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "1px 0" }}>
+          <span style={{ flex: 1, height: 1, background: COLORS.hairline }} />
+          <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 9.5, fontWeight: 700, color: COLORS.muted, letterSpacing: "0.1em" }}>VS</span>
+          <span style={{ flex: 1, height: 1, background: COLORS.hairline }} />
+        </div>
+        {row(b, pb, pa)}
+      </div>
+    );
+  };
+  const ByeChips = ({ ids, note, accent }) => (
+    <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 10 }}>
+      {[...ids].sort((x, y) => (seedOf[x] || 99) - (seedOf[y] || 99)).map((rid) => {
+        const u = ownerOf(rid);
+        return (
+          <span key={rid} style={{ display: "inline-flex", alignItems: "center", gap: 7, border: `1px dashed ${accent}`, borderRadius: 999, padding: "4px 12px 4px 5px", background: COLORS.surfaceLight }}>
+            <Crest name={teamName(u)} logo={avatarUrl(u)} size={22} />
+            <span style={{ fontSize: 13, fontWeight: 700, color: COLORS.bone }}>{teamName(u)}</span>
+            <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: COLORS.muted }}>#{seedOf[rid]} · {recordOf(rid)}</span>
+            <span style={{ fontSize: 9.5, fontWeight: 700, color: "#FFFFFF", background: accent, borderRadius: 999, padding: "1px 7px" }}>BYE</span>
+          </span>);
+      })}
+      {note && <span style={{ fontSize: 11.5, color: COLORS.muted }}>{note}</span>}
+    </div>
+  );
+
   return (
     <div style={{ marginBottom: 20 }}>
-      <SectionLabel>{inPlayoffs ? `Week ${week} · Playoffs` : `This week · Week ${week}`}</SectionLabel>
+      <SectionLabel>{inPlayoffs ? `Week ${week} · Playoffs${bracketed ? ` · ${roundName}` : ""}` : `This week · Week ${week}`}</SectionLabel>
       <div className="this-week" style={{ display: "grid", gridTemplateColumns: inPlayoffs ? "minmax(0, 1fr)" : "minmax(0, 1.4fr) minmax(0, 1fr)", gap: 12 }}>
         <Card style={{ padding: "4px 14px 6px", borderTop: `3px solid ${COLORS.pylon}` }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "6px 0" }}>
             <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, letterSpacing: "0.08em", color: COLORS.muted }}>
-              {started ? "SCORES" : "GAMES · RECORDS SHOWN UNTIL KICKOFF"}
+              {started ? "SCORES" : bracketed ? "SEEDS AND RECORDS UNTIL KICKOFF" : "GAMES · RECORDS SHOWN UNTIL KICKOFF"}
             </span>
             {data.liveUpdatedAt && started && (
               <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: COLORS.turf }}>
@@ -3199,7 +3285,19 @@ function ThisWeek({ data, standings, usersById }) {
             )}
           </div>
           <div className="this-week-games" style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", columnGap: 18 }}>
-            {games.map((p, i) => <GameRow key={i} pair={p} />)}
+            {bracketed ? (
+              <>
+                {(champGames.length > 0 || byeTeams.length > 0) && <SubLabel>🏆 CHAMPIONSHIP BRACKET</SubLabel>}
+                {champGames.map((p, i) => <PlayoffGame key={`w${i}`} pair={p} accent={COLORS.pylon} title={champGames.length === 1 && round >= maxRound ? "THE CHAMPIONSHIP" : null} />)}
+                {byeTeams.length > 0 && <ByeChips ids={byeTeams} accent={COLORS.pylon} note={`Waiting in the ${round + 1 >= maxRound ? "championship" : "semifinals"}`} />}
+                {placeGames.map((p, i) => <PlayoffGame key={`p${i}`} pair={p} accent={COLORS.yellow} title={placeLabel(p[0].bracketPlace).toUpperCase()} />)}
+                {(consoGames.length > 0 || consoByes.length > 0) && <SubLabel color={COLORS.muted}>CONSOLATION</SubLabel>}
+                {consoGames.map((p, i) => <PlayoffGame key={`l${i}`} pair={p} accent={COLORS.turfLight} />)}
+                {consoByes.length > 0 && <ByeChips ids={consoByes} accent={COLORS.turfLight} />}
+              </>
+            ) : (
+              games.map((p, i) => <GameRow key={i} pair={p} />)
+            )}
           </div>
         </Card>
         {!inPlayoffs && (
@@ -3242,6 +3340,20 @@ function ThisWeek({ data, standings, usersById }) {
 // Newest first. Add a new entry at the top whenever the site changes;
 // bump `version` and the Home "what's new" banner shows again for everyone.
 const PATCH_NOTES = [
+  {
+    version: "2.5",
+    date: "2026-12-15",
+    title: "Playoff Mode",
+    blurb: "This week's games now follow the real Sleeper playoff bracket.",
+    sections: [
+      { heading: "Playoffs", items: [
+        "Home's playoff card pairs games straight from Sleeper's bracket, so byes and eliminated teams no longer get made-up games",
+        "Seeds on every team, each game in its own tile, and the round name up top (Quarterfinals, Semifinals, Championship)",
+        "Byes show for both brackets, including the consolation byes",
+        "Matchups cards are tagged Championship bracket, Consolation, or 3rd and 5th place game",
+      ] },
+    ],
+  },
   {
     version: "2.4",
     date: "2026-11-18",
@@ -3780,6 +3892,35 @@ function OffseasonHub({ data, standings, usersById, superlatives }) {
 // Template-based recap generator: real results and stats plugged into a
 // small bank of phrase variants so the tone stays consistent week to week
 // without needing a live model call from a static, client-only page.
+
+// Before a playoff week locks, Sleeper hands every team a placeholder
+// matchup_id (byes and eliminated teams included), so grouping by that id
+// invents games that aren't on the bracket. For playoff weeks, pair teams
+// from the winners/losers brackets instead and blank out everyone else.
+// Finished weeks already agree with the bracket, so this is a no-op there.
+function alignPlayoffMatchups(matchups, week, settings, winners, losers) {
+  const pws = settings?.playoff_week_start;
+  if (!Array.isArray(matchups) || !pws || week < pws) return matchups;
+  const all = [...(winners || []), ...(losers || [])];
+  if (!all.length) return matchups;
+  const maxRound = Math.max(...all.map((m) => m.r || 0));
+  const rt = settings?.playoff_round_type || 0; // 0 one week/round, 1 two-week final, 2 two weeks/round
+  const round = rt === 2 ? Math.floor((week - pws) / 2) + 1 : Math.min(week - pws + 1, maxRound);
+  const slot = {};
+  [[winners, 0, "winners"], [losers, 100, "losers"]].forEach(([br, offset, kind]) => {
+    (br || []).forEach((m) => {
+      if (m.r !== round || m.t1 == null || m.t2 == null) return;
+      const info = { id: offset + m.m, kind, place: m.p ?? null };
+      slot[m.t1] = info;
+      slot[m.t2] = info;
+    });
+  });
+  if (!Object.keys(slot).length) return matchups; // bracket not filled in yet
+  return matchups.map((m) => {
+    const info = slot[m.roster_id];
+    return { ...m, matchup_id: info ? info.id : null, bracket: info ? info.kind : null, bracketPlace: info ? info.place : null };
+  });
+}
 
 function groupByMatchupId(matchups) {
   const byMatchupId = {};
